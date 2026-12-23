@@ -6,9 +6,11 @@ import base64
 import json
 import re
 from typing import Annotated, Any, Literal
+from urllib.parse import parse_qs, urlsplit
 
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     StringConstraints,
@@ -27,6 +29,16 @@ Query = Annotated[
     Field(description="At most 2,048 UTF-8 bytes.", json_schema_extra={"x-max-utf8-bytes": 2048}),
 ]
 Identifier = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9_.-]+$", min_length=1, max_length=512)]
+
+
+def _app_id(value: Any) -> Any:
+    """The package name inside a Play Store app link, as the API reads it."""
+    if isinstance(value, str) and value.startswith("https://play.google.com/store/apps/details?"):
+        return parse_qs(urlsplit(value).query).get("id", [value])[0]
+    return value
+
+
+ReviewedApp = Annotated[Identifier, BeforeValidator(_app_id)]
 Category = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9_-]+$", min_length=1, max_length=128)]
 Token = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9_=+/:.-]+$", min_length=1, max_length=65536)]
 Store = Literal["apps", "books", "audiobooks", "movies", "tv"]
@@ -189,13 +201,18 @@ class PlayProductRequest(PlayRequest):
 
 
 class PlayReviewsRequest(PlayRequest):
-    product_id: Identifier
+    product_id: ReviewedApp
     store: Store = "apps"
     platform: Literal["phone", "tablet", "watch", "chromebook", "tv"] = "phone"
     rating: Annotated[int, Field(ge=1, le=5)] | None = None
     sort_by: Annotated[int, Field(ge=1, le=3)] = 1
     num: Annotated[int, Field(ge=1, le=199)] = 40
     next_page_token: Token | None = None
+    app_versions: Annotated[str, StringConstraints(min_length=1, max_length=609)] | None = None
+    keywords: Annotated[str, StringConstraints(min_length=1, max_length=809)] | None = None
+    languages: Annotated[str, StringConstraints(min_length=2, max_length=8)] | None = None
+    end_date: Annotated[str, StringConstraints(pattern=r"^\d{4}-\d{2}-\d{2}$")] | None = None
+    recent_days: Annotated[int, Field(ge=1, le=36500)] | None = None
 
 
 MODELS = {

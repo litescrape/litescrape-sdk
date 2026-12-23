@@ -51,3 +51,8 @@ def test_typed_values_and_boolean_query_serialization():
     for value in [True, False, 1.0]:
         with pytest.raises(pydantic.ValidationError):
             GooglePlayReviews(product_id="com.duolingo", num=value)
+
+
+def test_play_reviews_accept_an_app_link():
+    link = "https://play.google.com/store/apps/details?hl=en&id=com.duolingo"
+    assert GooglePlayReviews(product_id=link, recent_days=7).product_id == "com.duolingo"

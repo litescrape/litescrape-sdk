@@ -1,5 +1,7 @@
 """Python SDK for the Litescrape API. Start with ``help(litescrape_sdk.scrape)``."""
 
+from . import _generated
+from ._generated import *  # noqa: F403
 from ._version import __version__
 from .client import Result, akey_status, ascrape, key_status, scrape
 from .errors import (
@@ -327,3 +329,4 @@ __all__ = [
     "Viewport",
     "MarkdownOptions",
 ]
+__all__ += _generated.__all__

@@ -14,6 +14,7 @@ import pydantic
 from tqdm import tqdm
 
 from . import _runtime
+from ._base import ScrapeRequest, TimeoutSeconds
 from .errors import (
     APIError,
     AuthenticationError,
@@ -22,7 +23,7 @@ from .errors import (
     TransportError,
     ValidationError,
 )
-from .models import REQUEST_ADAPTER, REQUEST_TYPES, KeyStatus, ScrapeRequest, TimeoutSeconds
+from .models import REQUEST_ADAPTER, REQUEST_TYPES, KeyStatus
 
 RequestItem = Mapping[str, Any] | ScrapeRequest
 _FATAL_CODES = frozenset({"api_key_disabled"})
@@ -197,7 +198,7 @@ async def ascrape(
         try:
             request_timeout = _TIMEOUT_ADAPTER.validate_python(request_timeout)
         except pydantic.ValidationError as exc:
-            raise ValueError("request_timeout must be a finite number greater than 0 and at most 90") from exc
+            raise ValueError("request_timeout must be finite, greater than 0 and at most 180") from exc
     items = _validate(list(requests), request_timeout)
     if not items:
         return []
@@ -291,8 +292,8 @@ def scrape(
     are that endpoint's query parameters and whose ``path`` is its route. Dicts are validated into the same
     classes, so both forms send identical requests. Unknown parameter names, wrong types, and missing
     required parameters are rejected locally. Most endpoints are sent as ``GET`` with query parameters;
-    classes whose ``method`` is ``POST`` (``web_fetch``, ``web_screenshot``,
-    ``google_shopping_merchant_urls``, ``copilot_chat_completions``) send ``body()`` as JSON instead.
+    classes whose ``method`` is ``POST`` (those taking arrays or nested objects, such as ``web_fetch`` and
+    ``chatgpt_chat_completions``) send ``body()`` as JSON instead.
 
     With the default ``batched=False``, before any request is sent:
 
@@ -316,7 +317,8 @@ def scrape(
     succeeded server-side but its response was lost in transit, both calls are billed.
 
     ``request_timeout`` sets the API's whole-request deadline in seconds for each attempt, from gateway
-    receipt through admission, scraping, and billing. It must be finite, greater than 0, and at most 90.
+    receipt through admission, scraping, and billing. It must be finite, greater than 0, and at most 180;
+    the API caps synchronous calls at 100.
     An item's ``timeout`` overrides this default. Omitting both preserves the API's standard deadline.
     Expiry returns HTTP 503 ``request_deadline_exceeded`` as ``RequestDeadlineExceededError``, with
     ``retryable=True`` and a request ID. That attempt is not charged, and the API cancels its underlying

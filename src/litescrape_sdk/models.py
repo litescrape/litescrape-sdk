@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import json
-import re
-from typing import Annotated, Any, ClassVar, Literal
+from typing import Annotated, Any, ClassVar, Literal, get_args
 
 from pydantic import (
     BaseModel,
@@ -18,6 +16,8 @@ from pydantic import (
 )
 
 from ._app_store import AppleProductRequest, AppleReviewsRequest, AppleSearchRequest
+from ._base import ChatMessage, ScrapeRequest, _as_int, _stringify
+from ._generated import GeneratedRequest
 from ._play import (
     PlayAppsRequest,
     PlayBooksRequest,
@@ -28,35 +28,11 @@ from ._play import (
 )
 
 
-def _as_query(value: Any) -> str:
-    if value is True:
-        return "true"
-    if value is False:
-        return "false"
-    if isinstance(value, list | tuple | dict):
-        return json.dumps(value, separators=(",", ":"))
-    return str(value)
-
-
 def _flag(value: Any) -> Any:
     if isinstance(value, bool):
         return "1" if value else "0"
     if isinstance(value, int):
         return str(value)
-    return value
-
-
-def _stringify(value: Any) -> Any:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, int | float):
-        return str(value)
-    return value
-
-
-def _as_int(value: Any) -> Any:
-    if isinstance(value, str) and re.fullmatch(r"[+-]?\d+", value.strip()):
-        return int(value)
     return value
 
 
@@ -101,10 +77,10 @@ def _requires_later_page(model: Any) -> None:
         raise ValueError("page_token requires page greater than 1")
 
 
-def _alone(model: BaseModel, name: str) -> None:
+def _alone(model: BaseModel, name: str, *allowed: str) -> None:
     others = sorted(
         field
-        for field in model.model_fields_set - {name, "endpoint", "timeout"}
+        for field in model.model_fields_set - {name, "endpoint", "timeout", *allowed}
         if getattr(model, field) is not None
     )
     if getattr(model, name) is not None and others:
@@ -114,7 +90,6 @@ def _alone(model: BaseModel, name: str) -> None:
 Flag = Annotated[Literal["0", "1"], BeforeValidator(_flag)]
 Device = Literal["desktop", "tablet", "mobile"]
 SafeSearch = Literal["off", "moderate", "strict"]
-TimeoutSeconds = Annotated[float, Field(gt=0, le=90, allow_inf_nan=False, strict=True)]
 Latitude = Annotated[float, Field(ge=-90, le=90)]
 Longitude = Annotated[float, Field(ge=-180, le=180)]
 CountryCode = Annotated[str, Field(pattern=r"^[A-Z]{2}$")]
@@ -122,6 +97,7 @@ JobText = Annotated[str, Field(min_length=1, max_length=512)]
 JobPageToken = Annotated[str, Field(min_length=1, max_length=32768, pattern=r"^[A-Za-z0-9+/=_-]+$")]
 JobKeys = Annotated[list[JobText], Field(min_length=1, max_length=100)]
 LevelsSlug = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,127}$")]
+HomeType = Literal["house", "condo", "townhouse", "multi_family", "land", "manufactured", "apartment"]
 Asin = Annotated[str, Field(pattern=r"^[A-Z0-9]{10}$")]
 AmazonDomain = Literal[
     "amazon.ae",
@@ -168,14 +144,16 @@ EbayDomain = Literal[
     "ebay.com.sg",
 ]
 YandexDomain = Literal["yandex.com", "yandex.ru", "yandex.by", "yandex.kz", "yandex.uz", "yandex.com.tr"]
-XUsername = Annotated[str, Field(pattern=r"^[A-Za-z0-9_]{1,15}$")]
+XUsername = Annotated[str, Field(pattern=r"^@?[A-Za-z0-9_]{1,15}$")]
 XId = Annotated[str, Field(pattern=r"^[1-9][0-9]{0,19}$")]
 TikTokHandle = Annotated[str, Field(pattern=r"^@?[A-Za-z0-9_.]{1,24}$")]
 TikTokCount = Annotated[int, Field(ge=1, le=35)]
+TikTokListCount = Annotated[int, Field(ge=1, le=30)]
 NumericId = Annotated[str, Field(pattern=r"^[0-9]{1,25}$")]
 InstagramHandle = Annotated[str, Field(pattern=r"^[A-Za-z0-9_.]{1,30}$")]
 FacebookQuery = Annotated[str, Field(min_length=1, max_length=200, pattern=r"^\S(?:.*\S)?$")]
 RetailQuery = Annotated[str, Field(min_length=1, max_length=500)]
+RetailPrice = Annotated[float, Field(ge=0, le=1000000000)]
 ProductUrl = Annotated[str, Field(min_length=1, max_length=4096)]
 StoreId = Annotated[str, Field(min_length=1, max_length=8, pattern=r"^[0-9]{1,8}$")]
 Selector = Annotated[str, Field(min_length=1, max_length=2048)]
@@ -197,20 +175,6 @@ class MerchantProduct(BaseModel):
     gpcid: Annotated[str, Field(pattern=r"^[0-9]{1,20}$")] | None = None
     headline_offer_docid: Annotated[str, Field(pattern=r"^[0-9]{1,20}$")]
     merchant: Annotated[str, Field(min_length=1, max_length=200)]
-
-
-class ChatMessage(BaseModel):
-    """One text message for ``CopilotChatCompletions``."""
-
-    model_config = ConfigDict(extra="forbid")
-    role: Literal["system", "user", "assistant"]
-    content: Annotated[str, Field(min_length=1, max_length=32000)]
-
-    @model_validator(mode="after")
-    def _check_content(self) -> ChatMessage:
-        if not self.content.strip():
-            raise ValueError("content must not be blank")
-        return self
 
 
 class Viewport(BaseModel):
@@ -236,27 +200,6 @@ class MarkdownOptions(BaseModel):
     strong_delimiter: Literal["__", "**"] | None = None
     link_style: Literal["inlined", "referenced", "discarded"] | None = None
     link_reference_style: Literal["full", "collapsed", "shortcut", "discarded"] | None = None
-
-
-class ScrapeRequest(BaseModel):
-    """Base of every endpoint request. Subclasses set ``path`` and the ``endpoint`` literal.
-
-    ``method`` is ``GET`` for endpoints that take query parameters and ``POST`` for endpoints whose
-    requests carry arrays or nested objects, which are sent as a JSON body (see ``body``).
-    """
-
-    model_config = ConfigDict(extra="forbid", coerce_numbers_to_str=True, populate_by_name=True)
-    path: ClassVar[str]
-    method: ClassVar[str] = "GET"
-    timeout: TimeoutSeconds | None = None
-
-    def query_params(self) -> dict[str, str]:
-        dumped = self.model_dump(exclude_none=True, exclude={"endpoint"}, by_alias=True)
-        return {name: _as_query(value) for name, value in dumped.items()}
-
-    def body(self) -> dict[str, Any]:
-        """The request as a JSON object with native types, as sent by ``POST`` endpoints."""
-        return self.model_dump(mode="json", exclude_none=True, exclude={"endpoint"}, by_alias=True)
 
 
 class _GoogleLocale(ScrapeRequest):
@@ -315,11 +258,12 @@ class _GoogleSearchFields(_GoogleLocale):
     as_qdr: str | None = None
     as_rq: str | None = None
     as_sitesearch: str | None = None
+    resolve_all_links: bool | None = None
 
     @model_validator(mode="after")
     def _check_search(self) -> _GoogleSearchFields:
         if getattr(self, "page_token", None) is not None:
-            _alone(self, "page_token")
+            _alone(self, "page_token", "format")
             return self
         _require_any(self, "q", "ludocid", "kgmid")
         _paired(self, "lat", "lon")
@@ -332,13 +276,16 @@ class _GoogleSearchFields(_GoogleLocale):
 class GoogleSearch(_GoogleSearchFields):
     """GET /api/google/search
 
-    ``page_token`` (from ``pagination.next_page_token``) fetches the next page and must be sent alone.
+    ``page_token`` (from ``pagination.next_page_token``) fetches the next page; send it alone or
+    with ``format``. ``pages`` combines up to three pages in one call.
     """
 
     path: ClassVar[str] = "/api/google/search"
     endpoint: Literal["google_search"] = "google_search"
     fast_mode: StrictBool | Literal["true", "false"] | None = None
     page_token: Annotated[str, Field(max_length=32768)] | None = None
+    format: Literal["json", "markdown"] | None = None
+    pages: Annotated[int, Field(ge=1, le=3)] | None = None
 
 
 class GoogleAiOverview(_GoogleSearchFields):
@@ -361,6 +308,7 @@ class GoogleAiMode(_GoogleLocale, _GoogleOrigin):
     continuable: bool | None = None
     subsequent_request_token: str | None = None
     image_url: str | None = None
+    resolve_all_links: bool | None = None
 
     @model_validator(mode="after")
     def _check_ai_mode(self) -> GoogleAiMode:
@@ -376,6 +324,7 @@ class GoogleGemini(ScrapeRequest):
     prompt: Annotated[str, Field(min_length=1, max_length=32000)]
     hl: Annotated[str, Field(pattern=r"^[a-zA-Z]{2,3}(?:-[a-zA-Z]{2,4})?$")] | None = None
     continuable: bool | None = None
+    include_citations: bool | None = None
     subsequent_request_token: Annotated[str, Field(min_length=1, max_length=32768)] | None = None
 
 
@@ -408,6 +357,8 @@ class GoogleShopping(_GoogleLocale, _GoogleOrigin):
     start: int | None = None
     num: int | None = None
     device: Device | None = None
+    condition: Literal["ANY", "NEW", "USED", "REFURBISHED"] | None = None
+    resolve_all_links: bool | None = None
 
     @model_validator(mode="after")
     def _check_shopping(self) -> GoogleShopping:
@@ -432,16 +383,18 @@ class GoogleShoppingProduct(_GoogleLocale, _GoogleOrigin):
     endpoint: Literal["google_shopping_product"] = "google_shopping_product"
     q: str
     gpcid: str | None = None
+    catalog_id: str | None = None
     headline_offer_docid: str | None = None
     image_docid: str | None = None
     prds: str | None = None
     device: Device | None = None
+    resolve_all_links: bool | None = None
 
     @model_validator(mode="after")
     def _check_product(self) -> GoogleShoppingProduct:
-        _exactly_one(self, "gpcid", "prds")
-        _requires(self, "headline_offer_docid", "gpcid")
-        _requires(self, "image_docid", "gpcid")
+        _require_any(self, "gpcid", "headline_offer_docid", "prds")
+        for name in ("gpcid", "catalog_id", "headline_offer_docid", "image_docid"):
+            _at_most_one(self, name, "prds")
         return self
 
 
@@ -481,14 +434,32 @@ class GoogleImages(ScrapeRequest):
     start: Annotated[int, Field(ge=0, le=1000)] | None = None
     num: Annotated[int, Field(ge=1, le=100)] | None = None
     device: Device | None = None
+    license: (
+        Literal[
+            "creative_commons",
+            "commercial_and_other",
+            "free_to_share",
+            "free_to_share_commercially",
+            "free_to_modify",
+            "free_to_modify_commercially",
+        ]
+        | None
+    ) = None
+    aspect: Literal["tall", "square", "wide", "panoramic"] | None = None
+    resolve_all_links: bool | None = None
 
 
 class GoogleJobs(ScrapeRequest):
-    """GET /api/google/jobs"""
+    """GET /api/google/jobs
+
+    ``listing_token`` (from a job in a search response) reopens that job and must be sent alone.
+    """
 
     path: ClassVar[str] = "/api/google/jobs"
     endpoint: Literal["google_jobs"] = "google_jobs"
-    q: JobText
+    q: JobText | None = None
+    job_id: JobText | None = None
+    listing_token: Annotated[str, Field(max_length=16384)] | None = None
     page: Annotated[int, Field(ge=1)] | None = None
     page_token: JobPageToken | None = None
     hl: Annotated[str, Field(pattern=r"^[a-z]{2,3}(?:-[A-Za-z]{2,8})?$")] | None = None
@@ -501,9 +472,14 @@ class GoogleJobs(ScrapeRequest):
     uds: Annotated[str, Field(min_length=1, max_length=16384)] | None = None
     tbs: Annotated[str, Field(min_length=1, max_length=2048)] | None = None
     include_filters: bool | None = None
+    resolve_all_links: bool | None = None
 
     @model_validator(mode="after")
     def _check_jobs(self) -> GoogleJobs:
+        if self.listing_token is not None:
+            _alone(self, "listing_token")
+            return self
+        _require_any(self, "q")
         _requires_later_page(self)
         _paired(self, "lat", "lon")
         _at_most_one(self, "location", "uule", "lat")
@@ -849,6 +825,7 @@ class TripadvisorSearch(ScrapeRequest):
     ) = None
     start: int | None = None
     num: int | None = None
+    page_token: Annotated[str, Field(max_length=16000)] | None = None
 
     @model_validator(mode="after")
     def _check_tripadvisor(self) -> TripadvisorSearch:
@@ -973,7 +950,7 @@ class _BrowserRequest(ScrapeRequest):
     user_agent: Annotated[str, Field(min_length=1, max_length=1024)] | None = None
     inject_page_script: Scripts | None = None
     inject_frame_script: Scripts | None = None
-    page_timeout: Annotated[int, Field(ge=1, le=180)] | None = None
+    page_timeout: Annotated[int, Field(ge=1, le=90)] | None = None
     locale: (
         Annotated[str, Field(min_length=2, max_length=64, pattern=r"^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$")]
         | None
@@ -986,7 +963,7 @@ class _BrowserRequest(ScrapeRequest):
 
 
 class WebFetch(_BrowserRequest):
-    """Alpha. POST /api/web/fetch: a public page as Markdown, HTML, or text, sent as a JSON body.
+    """POST /api/web/fetch: a public page as Markdown, HTML, or text, sent as a JSON body.
 
     ``respond_with`` is one of ``content`` (the default), ``markdown``, ``html``, ``text`` and
     ``frontmatter``, or a ``+`` combination such as ``markdown+frontmatter``. Screenshots moved to
@@ -1016,6 +993,7 @@ class WebFetch(_BrowserRequest):
     ) = None
     max_tokens: Annotated[int, Field(ge=500, le=10000000)] | None = None
     base: Literal["initial", "final"] | None = None
+    with_redirect_chain: bool | None = None
 
     @field_validator("respond_with")
     @classmethod
@@ -1031,7 +1009,7 @@ class WebFetch(_BrowserRequest):
 
 
 class WebScreenshot(_BrowserRequest):
-    """Alpha. POST /api/web/screenshot: a public page as a base64 PNG, sent as a JSON body."""
+    """POST /api/web/screenshot: a public page as a base64 PNG, sent as a JSON body."""
 
     path: ClassVar[str] = "/api/web/screenshot"
     endpoint: Literal["web_screenshot"] = "web_screenshot"
@@ -1045,8 +1023,8 @@ class BraveSearch(ScrapeRequest):
     endpoint: Literal["brave_search"] = "brave_search"
     q: Annotated[str, Field(min_length=1, max_length=2048)]
     offset: Annotated[int, Field(ge=0, le=9)] | None = None
-    country: Annotated[str, Field(pattern=r"^(?:[a-z]{2}|all)$")] | None = None
-    ui_lang: Annotated[str, Field(pattern=r"^[a-z]{2}(?:-[a-z]{2})?$")] | None = None
+    country: Annotated[str, Field(pattern=r"^(?:[A-Za-z]{2}|all)$")] | None = None
+    ui_lang: Annotated[str, Field(pattern=r"^[A-Za-z]{2}(?:-[A-Za-z]{2})?$")] | None = None
     safesearch: SafeSearch | None = None
     tf: Literal["pd", "pw", "pm", "py"] | None = None
     spellcheck: bool | None = None
@@ -1060,8 +1038,8 @@ class BraveAiMode(ScrapeRequest):
     location: Annotated[str, Field(min_length=1, max_length=256)] | None = None
     lat: Latitude | None = None
     lon: Longitude | None = None
-    country: Annotated[str, Field(pattern=r"^(?:[a-z]{2}|all)$")] | None = None
-    language: Annotated[str, Field(pattern=r"^[a-z]{2}(?:-[a-z]{2})?$")] | None = None
+    country: Annotated[str, Field(pattern=r"^(?:[A-Za-z]{2}|all)$")] | None = None
+    language: Annotated[str, Field(pattern=r"^[A-Za-z]{2}(?:-[A-Za-z]{2})?$")] | None = None
     safeSearch: SafeSearch | None = None
     units_of_measurement: Literal["us", "metric"] | None = None
     q: Annotated[str, Field(min_length=1, max_length=2048)]
@@ -1177,11 +1155,7 @@ class NaverAiOverview(ScrapeRequest):
 
 
 class CopilotChatCompletions(ScrapeRequest):
-    """Alpha. POST /api/copilot/chat/completions: a text answer from Microsoft Copilot, sent as a JSON body.
-
-    Each call starts a fresh conversation; resend earlier ``messages`` for context. The last message must
-    come from the user. ``state`` (a US postal code) requires ``country="US"``. Streaming is unsupported.
-    """
+    """Retired: the API answers 410 ``endpoint_deprecated``. POST /api/copilot/chat/completions"""
 
     path: ClassVar[str] = "/api/copilot/chat/completions"
     endpoint: Literal["copilot_chat_completions"] = "copilot_chat_completions"
@@ -1390,6 +1364,10 @@ class GlassdoorSearch(ScrapeRequest):
     min_rating: Annotated[float, Field(ge=0, le=5)] | None = None
     sort: Literal["relevance", "date_asc", "date_desc"] | None = None
     include_filters: bool | None = None
+    url: Annotated[str, Field(min_length=1, max_length=2048)] | None = None
+    workplace_type: Literal["remote", "hybrid", "onsite"] | None = None
+    limit: Annotated[int, Field(ge=1, le=20)] | None = None
+    include_company: bool | None = None
 
     @model_validator(mode="after")
     def _check_glassdoor(self) -> GlassdoorSearch:
@@ -1398,6 +1376,7 @@ class GlassdoorSearch(ScrapeRequest):
         _at_most_one(self, "location", "location_id")
         _requires(self, "location_country", "location")
         _at_most_one(self, "job_type", "job_types")
+        _at_most_one(self, "workplace_type", "remote")
         if self.company_sizes and any(size not in range(1, 6) for size in self.company_sizes):
             raise ValueError("company_sizes must be categories 1 through 5")
         _ordered(self, "salary_min", "salary_max")
@@ -1553,15 +1532,65 @@ class ZillowSearch(ScrapeRequest):
     q: Annotated[str, Field(min_length=1, max_length=200)] | None = None
     map_bounds: str | None = None
     status: Literal["for_sale", "for_rent", "sold"] | None = None
-    property_type: (
-        Literal["house", "condo", "townhouse", "multi_family", "land", "manufactured", "apartment"] | None
+    property_type: HomeType | None = None
+    property_types: Annotated[list[HomeType], Field(min_length=1, max_length=100)] | None = None
+    listing_types: (
+        Annotated[
+            list[
+                Literal[
+                    "fsba",
+                    "fsbo",
+                    "new_construction",
+                    "coming_soon",
+                    "auction",
+                    "foreclosure",
+                    "foreclosed",
+                    "preforeclosure",
+                ]
+            ],
+            Field(min_length=1, max_length=100),
+        ]
+        | None
     ) = None
-    sort: Literal["recommended", "newest", "price_asc", "price_desc", "beds", "sqft"] | None = None
+    days_on_zillow: (
+        Literal[
+            "1_day",
+            "1_week",
+            "2_weeks",
+            "1_month",
+            "3_months",
+            "6_months",
+            "12_months",
+            "24_months",
+            "36_months",
+        ]
+        | None
+    ) = None
+    include_pending: bool | None = None
+    include_backup_offers: bool | None = None
+    include_room_for_rent: bool | None = None
+    only_price_reductions: bool | None = None
+    sort: (
+        Literal[
+            "recommended",
+            "newest",
+            "price_asc",
+            "price_desc",
+            "beds",
+            "sqft",
+            "baths",
+            "rental_priority",
+            "recently_changed",
+        ]
+        | None
+    ) = None
     page: Annotated[int, Field(ge=1, le=20)] | None = None
+    limit: Annotated[int, Field(ge=1, le=25)] | None = None
 
     @model_validator(mode="after")
     def _check_zillow(self) -> ZillowSearch:
         _exactly_one(self, "q", "map_bounds")
+        _at_most_one(self, "property_type", "property_types")
         for name in ("price", "beds", "sqft"):
             _ordered(self, f"min_{name}", f"max_{name}")
         return self
@@ -1645,16 +1674,59 @@ class RedfinProperty(ScrapeRequest):
 
 
 class RealtorSearch(ScrapeRequest):
-    """Alpha. GET /api/realtor/search"""
+    """GET /api/realtor/search"""
 
     path: ClassVar[str] = "/api/realtor/search"
     endpoint: Literal["realtor_search"] = "realtor_search"
     limit: Annotated[int, Field(ge=1, le=200)] | None = None
-    url: Annotated[str, Field(max_length=4096)]
+    url: Annotated[str, Field(max_length=4096)] | None = None
+    location: Annotated[str, Field(min_length=1, max_length=100)] | None = None
+    search_mode: Literal["for_sale", "sold", "for_rent"] | None = None
+    page: Annotated[int, Field(ge=1, le=100)] | None = None
+    min_price: Annotated[int, Field(ge=0)] | None = None
+    max_price: Annotated[int, Field(ge=0)] | None = None
+    min_beds: Annotated[int, Field(ge=0, le=100)] | None = None
+    min_baths: Annotated[int, Field(ge=0, le=100)] | None = None
+    property_types: (
+        Annotated[
+            list[
+                Literal[
+                    "single_family",
+                    "townhomes",
+                    "condo_townhome",
+                    "multi_family",
+                    "land",
+                    "farm",
+                    "manufactured",
+                    "mobile",
+                    "apartment",
+                    "coop",
+                    "duplex_triplex",
+                ]
+            ],
+            Field(min_length=1, max_length=100),
+        ]
+        | None
+    ) = None
+    statuses: (
+        Annotated[
+            list[Literal["for_sale", "ready_to_build", "pending", "coming_soon", "contingent"]],
+            Field(min_length=1, max_length=100),
+        ]
+        | None
+    ) = None
+    keyword: Annotated[str, Field(min_length=1, max_length=100)] | None = None
+    include_taxes: bool | None = None
+
+    @model_validator(mode="after")
+    def _check_realtor(self) -> RealtorSearch:
+        _exactly_one(self, "url", "location")
+        _ordered(self, "min_price", "max_price")
+        return self
 
 
 class RealtorProperty(ScrapeRequest):
-    """Alpha. GET /api/realtor/property"""
+    """GET /api/realtor/property"""
 
     path: ClassVar[str] = "/api/realtor/property"
     endpoint: Literal["realtor_property"] = "realtor_property"
@@ -1662,7 +1734,7 @@ class RealtorProperty(ScrapeRequest):
 
 
 class ApartmentsSearch(ScrapeRequest):
-    """Alpha. GET /api/apartments/search"""
+    """GET /api/apartments/search"""
 
     path: ClassVar[str] = "/api/apartments/search"
     endpoint: Literal["apartments_search"] = "apartments_search"
@@ -1670,7 +1742,7 @@ class ApartmentsSearch(ScrapeRequest):
 
 
 class ApartmentsProperty(ScrapeRequest):
-    """Alpha. GET /api/apartments/property"""
+    """GET /api/apartments/property"""
 
     path: ClassVar[str] = "/api/apartments/property"
     endpoint: Literal["apartments_property"] = "apartments_property"
@@ -1678,7 +1750,7 @@ class ApartmentsProperty(ScrapeRequest):
 
 
 class HomesSearch(ScrapeRequest):
-    """Alpha. GET /api/homes/search"""
+    """GET /api/homes/search"""
 
     path: ClassVar[str] = "/api/homes/search"
     endpoint: Literal["homes_search"] = "homes_search"
@@ -1686,7 +1758,7 @@ class HomesSearch(ScrapeRequest):
 
 
 class HomesProperty(ScrapeRequest):
-    """Alpha. GET /api/homes/property"""
+    """GET /api/homes/property"""
 
     path: ClassVar[str] = "/api/homes/property"
     endpoint: Literal["homes_property"] = "homes_property"
@@ -1694,7 +1766,7 @@ class HomesProperty(ScrapeRequest):
 
 
 class FacebookSearchPages(ScrapeRequest):
-    """Alpha. GET /api/facebook/search-pages"""
+    """GET /api/facebook/search-pages"""
 
     path: ClassVar[str] = "/api/facebook/search-pages"
     endpoint: Literal["facebook_search_pages"] = "facebook_search_pages"
@@ -1705,7 +1777,7 @@ class FacebookSearchPages(ScrapeRequest):
 
 
 class FacebookSearchProfiles(ScrapeRequest):
-    """Alpha. GET /api/facebook/search-profiles"""
+    """GET /api/facebook/search-profiles"""
 
     path: ClassVar[str] = "/api/facebook/search-profiles"
     endpoint: Literal["facebook_search_profiles"] = "facebook_search_profiles"
@@ -1714,7 +1786,7 @@ class FacebookSearchProfiles(ScrapeRequest):
 
 
 class FacebookHashtagPosts(ScrapeRequest):
-    """Alpha. GET /api/facebook/hashtag-posts"""
+    """GET /api/facebook/hashtag-posts"""
 
     path: ClassVar[str] = "/api/facebook/hashtag-posts"
     endpoint: Literal["facebook_hashtag_posts"] = "facebook_hashtag_posts"
@@ -1724,7 +1796,7 @@ class FacebookHashtagPosts(ScrapeRequest):
 
 
 class FacebookPost(ScrapeRequest):
-    """Alpha. GET /api/facebook/post"""
+    """GET /api/facebook/post"""
 
     path: ClassVar[str] = "/api/facebook/post"
     endpoint: Literal["facebook_post"] = "facebook_post"
@@ -1732,13 +1804,13 @@ class FacebookPost(ScrapeRequest):
         str,
         Field(
             max_length=400,
-            pattern=r"^https://www\.facebook\.com/[A-Za-z0-9][A-Za-z0-9._-]*/posts/(?:[0-9]+|pfbid[A-Za-z0-9]+)/?$",
+            pattern=r"^https://www\.facebook\.com/[A-Za-z0-9][A-Za-z0-9._-]*/posts/(?:[A-Za-z0-9_-]+/)?(?:[0-9]+|pfbid[A-Za-z0-9]+)/?$",
         ),
     ]
 
 
 class FacebookPagePosts(ScrapeRequest):
-    """Alpha. GET /api/facebook/page-posts"""
+    """GET /api/facebook/page-posts"""
 
     path: ClassVar[str] = "/api/facebook/page-posts"
     endpoint: Literal["facebook_page_posts"] = "facebook_page_posts"
@@ -1746,17 +1818,24 @@ class FacebookPagePosts(ScrapeRequest):
 
 
 class FacebookMarketplaceBrowse(ScrapeRequest):
-    """Alpha. GET /api/facebook/marketplace-browse"""
+    """GET /api/facebook/marketplace-browse"""
 
     path: ClassVar[str] = "/api/facebook/marketplace-browse"
     endpoint: Literal["facebook_marketplace_browse"] = "facebook_marketplace_browse"
     limit: Annotated[int, Field(ge=1, le=26)] | None = None
     location: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")] | None = None
     query: FacebookQuery | None = None
+    latitude: Latitude | None = None
+    longitude: Longitude | None = None
     radius_km: Annotated[int, Field(ge=1, le=500)] | None = None
     min_price: Annotated[float, Field(ge=0, le=10000000)] | None = None
     max_price: Annotated[float, Field(ge=0, le=10000000)] | None = None
-    sort_by: Literal["price_ascend", "price_descend", "creation_time_descend"] | None = None
+    sort_by: (
+        Literal["suggested", "distance_ascend", "price_ascend", "price_descend", "creation_time_descend"]
+        | None
+    ) = None
+    availability: Literal["available", "sold", "all"] | None = None
+    delivery_method: Literal["all", "local_pickup", "shipping"] | None = None
     condition: Literal["new", "used_like_new", "used_good", "used_fair"] | None = None
     days_since_listed: Annotated[int, Field(ge=1, le=30)] | None = None
     continuation_token: (
@@ -1765,13 +1844,17 @@ class FacebookMarketplaceBrowse(ScrapeRequest):
 
     @model_validator(mode="after")
     def _check_marketplace(self) -> FacebookMarketplaceBrowse:
-        _requires(self, "query", "location")
-        _requires(self, "radius_km", "location")
+        _paired(self, "latitude", "longitude")
+        _at_most_one(self, "location", "latitude")
+        if _present(self, "query", "radius_km"):
+            _require_any(self, "location", "latitude")
         for name in (
             "min_price",
             "max_price",
             "sort_by",
             "condition",
+            "availability",
+            "delivery_method",
             "days_since_listed",
             "continuation_token",
         ):
@@ -1781,7 +1864,7 @@ class FacebookMarketplaceBrowse(ScrapeRequest):
 
 
 class FacebookReel(ScrapeRequest):
-    """Alpha. GET /api/facebook/reel"""
+    """GET /api/facebook/reel"""
 
     path: ClassVar[str] = "/api/facebook/reel"
     endpoint: Literal["facebook_reel"] = "facebook_reel"
@@ -1853,7 +1936,7 @@ class YouTubeChannel(ScrapeRequest):
 
 
 class AmazonSearch(ScrapeRequest):
-    """Alpha. GET /api/amazon/search"""
+    """GET /api/amazon/search"""
 
     path: ClassVar[str] = "/api/amazon/search"
     endpoint: Literal["amazon_search"] = "amazon_search"
@@ -1885,7 +1968,7 @@ class AmazonSearch(ScrapeRequest):
 
 
 class AmazonProduct(ScrapeRequest):
-    """Alpha. GET /api/amazon/product"""
+    """GET /api/amazon/product"""
 
     path: ClassVar[str] = "/api/amazon/product"
     endpoint: Literal["amazon_product"] = "amazon_product"
@@ -1899,7 +1982,7 @@ class AmazonProduct(ScrapeRequest):
 
 
 class AmazonAutocomplete(ScrapeRequest):
-    """Alpha. GET /api/amazon/autocomplete"""
+    """GET /api/amazon/autocomplete"""
 
     path: ClassVar[str] = "/api/amazon/autocomplete"
     endpoint: Literal["amazon_autocomplete"] = "amazon_autocomplete"
@@ -1909,7 +1992,7 @@ class AmazonAutocomplete(ScrapeRequest):
 
 
 class AmazonFeaturedReviews(ScrapeRequest):
-    """Alpha. GET /api/amazon/featured-reviews"""
+    """Retired: the API answers 410 ``endpoint_deprecated``. GET /api/amazon/featured-reviews"""
 
     path: ClassVar[str] = "/api/amazon/featured-reviews"
     endpoint: Literal["amazon_featured_reviews"] = "amazon_featured_reviews"
@@ -1918,7 +2001,7 @@ class AmazonFeaturedReviews(ScrapeRequest):
 
 
 class AmazonMediaReviews(ScrapeRequest):
-    """Alpha. GET /api/amazon/media-reviews"""
+    """Retired: the API answers 410 ``endpoint_deprecated``. GET /api/amazon/media-reviews"""
 
     path: ClassVar[str] = "/api/amazon/media-reviews"
     endpoint: Literal["amazon_media_reviews"] = "amazon_media_reviews"
@@ -1939,15 +2022,16 @@ class AmazonMediaReviews(ScrapeRequest):
 
 
 class XProfile(ScrapeRequest):
-    """Alpha. GET /api/x/profile"""
+    """GET /api/x/profile"""
 
     path: ClassVar[str] = "/api/x/profile"
     endpoint: Literal["x_profile"] = "x_profile"
     username: XUsername
+    include_account_info: bool | None = None
 
 
 class XPost(ScrapeRequest):
-    """Alpha. GET /api/x/post"""
+    """GET /api/x/post"""
 
     path: ClassVar[str] = "/api/x/post"
     endpoint: Literal["x_post"] = "x_post"
@@ -1955,7 +2039,7 @@ class XPost(ScrapeRequest):
 
 
 class XUserPosts(ScrapeRequest):
-    """Alpha. GET /api/x/user-posts"""
+    """GET /api/x/user-posts"""
 
     path: ClassVar[str] = "/api/x/user-posts"
     endpoint: Literal["x_user_posts"] = "x_user_posts"
@@ -1964,19 +2048,33 @@ class XUserPosts(ScrapeRequest):
 
 
 class XCommunity(ScrapeRequest):
-    """Alpha. GET /api/x/community"""
+    """GET /api/x/community"""
 
     path: ClassVar[str] = "/api/x/community"
     endpoint: Literal["x_community"] = "x_community"
-    community_id: XId
+    community_id: XId | None = None
+    url: str | None = None
+    include_member_details: bool | None = None
+
+    @model_validator(mode="after")
+    def _check_target(self) -> XCommunity:
+        _require_any(self, "community_id", "url")
+        return self
 
 
 class XCommunityPosts(ScrapeRequest):
-    """Alpha. GET /api/x/community-posts"""
+    """GET /api/x/community-posts"""
 
     path: ClassVar[str] = "/api/x/community-posts"
     endpoint: Literal["x_community_posts"] = "x_community_posts"
-    community_id: XId
+    community_id: XId | None = None
+    url: str | None = None
+    sort: Literal["top", "latest"] | None = None
+
+    @model_validator(mode="after")
+    def _check_target(self) -> XCommunityPosts:
+        _require_any(self, "community_id", "url")
+        return self
 
 
 class EbaySearch(ScrapeRequest):
@@ -2024,10 +2122,11 @@ class EbayProduct(ScrapeRequest):
     path: ClassVar[str] = "/api/ebay/product"
     endpoint: Literal["ebay_product"] = "ebay_product"
     ebay_domain: EbayDomain | None = None
-    product_id: Annotated[str, Field(pattern=r"^[0-9]{12}$")]
+    product_id: Annotated[str, Field(max_length=320, pattern=r"^(?:[0-9]{12}|https://www\.ebay\..+)$")]
     locale: str | None = None
     lang: Annotated[str, Field(max_length=12, pattern=r"^[a-z]{2,3}(?:-[A-Za-z]{2,4})?$")] | None = None
     shipping_country: str | None = None
+    include_description: bool | None = None
 
     @model_validator(mode="after")
     def _check_ebay_product(self) -> EbayProduct:
@@ -2055,7 +2154,7 @@ class EbaySeller(ScrapeRequest):
 
 
 class TikTokProfile(ScrapeRequest):
-    """Alpha. GET /api/tiktok/profile"""
+    """GET /api/tiktok/profile"""
 
     path: ClassVar[str] = "/api/tiktok/profile"
     endpoint: Literal["tiktok_profile"] = "tiktok_profile"
@@ -2069,7 +2168,7 @@ class TikTokProfile(ScrapeRequest):
 
 
 class TikTokVideo(ScrapeRequest):
-    """Alpha. GET /api/tiktok/video"""
+    """GET /api/tiktok/video"""
 
     path: ClassVar[str] = "/api/tiktok/video"
     endpoint: Literal["tiktok_video"] = "tiktok_video"
@@ -2083,7 +2182,7 @@ class TikTokVideo(ScrapeRequest):
 
 
 class TikTokTranscript(ScrapeRequest):
-    """Alpha. GET /api/tiktok/transcript"""
+    """GET /api/tiktok/transcript"""
 
     path: ClassVar[str] = "/api/tiktok/transcript"
     endpoint: Literal["tiktok_transcript"] = "tiktok_transcript"
@@ -2098,7 +2197,7 @@ class TikTokTranscript(ScrapeRequest):
 
 
 class TikTokSearchSuggestions(ScrapeRequest):
-    """Alpha. GET /api/tiktok/search-suggestions"""
+    """GET /api/tiktok/search-suggestions"""
 
     path: ClassVar[str] = "/api/tiktok/search-suggestions"
     endpoint: Literal["tiktok_search_suggestions"] = "tiktok_search_suggestions"
@@ -2106,7 +2205,7 @@ class TikTokSearchSuggestions(ScrapeRequest):
 
 
 class TikTokUserLive(ScrapeRequest):
-    """Alpha. GET /api/tiktok/user-live"""
+    """GET /api/tiktok/user-live"""
 
     path: ClassVar[str] = "/api/tiktok/user-live"
     endpoint: Literal["tiktok_user_live"] = "tiktok_user_live"
@@ -2114,7 +2213,7 @@ class TikTokUserLive(ScrapeRequest):
 
 
 class TikTokLive(ScrapeRequest):
-    """Alpha. GET /api/tiktok/live"""
+    """GET /api/tiktok/live"""
 
     path: ClassVar[str] = "/api/tiktok/live"
     endpoint: Literal["tiktok_live"] = "tiktok_live"
@@ -2122,7 +2221,7 @@ class TikTokLive(ScrapeRequest):
 
 
 class TikTokSong(ScrapeRequest):
-    """Alpha. GET /api/tiktok/song"""
+    """GET /api/tiktok/song"""
 
     path: ClassVar[str] = "/api/tiktok/song"
     endpoint: Literal["tiktok_song"] = "tiktok_song"
@@ -2130,7 +2229,7 @@ class TikTokSong(ScrapeRequest):
 
 
 class TikTokProfileVideos(ScrapeRequest):
-    """Alpha. GET /api/tiktok/profile-videos"""
+    """GET /api/tiktok/profile-videos"""
 
     path: ClassVar[str] = "/api/tiktok/profile-videos"
     endpoint: Literal["tiktok_profile_videos"] = "tiktok_profile_videos"
@@ -2146,7 +2245,7 @@ class TikTokProfileVideos(ScrapeRequest):
 
 
 class TikTokComments(ScrapeRequest):
-    """Alpha. GET /api/tiktok/comments"""
+    """GET /api/tiktok/comments"""
 
     path: ClassVar[str] = "/api/tiktok/comments"
     endpoint: Literal["tiktok_comments"] = "tiktok_comments"
@@ -2162,7 +2261,7 @@ class TikTokComments(ScrapeRequest):
 
 
 class TikTokCommentReplies(ScrapeRequest):
-    """Alpha. GET /api/tiktok/comment-replies"""
+    """GET /api/tiktok/comment-replies"""
 
     path: ClassVar[str] = "/api/tiktok/comment-replies"
     endpoint: Literal["tiktok_comment_replies"] = "tiktok_comment_replies"
@@ -2179,12 +2278,12 @@ class TikTokCommentReplies(ScrapeRequest):
 
 
 class TikTokFollowing(ScrapeRequest):
-    """Alpha. GET /api/tiktok/following"""
+    """GET /api/tiktok/following"""
 
     path: ClassVar[str] = "/api/tiktok/following"
     endpoint: Literal["tiktok_following"] = "tiktok_following"
     cursor: NumericId | None = None
-    count: TikTokCount | None = None
+    count: TikTokListCount | None = None
     handle: TikTokHandle | None = None
     user_id: NumericId | None = None
 
@@ -2195,12 +2294,12 @@ class TikTokFollowing(ScrapeRequest):
 
 
 class TikTokFollowers(ScrapeRequest):
-    """Alpha. GET /api/tiktok/followers"""
+    """GET /api/tiktok/followers"""
 
     path: ClassVar[str] = "/api/tiktok/followers"
     endpoint: Literal["tiktok_followers"] = "tiktok_followers"
     cursor: NumericId | None = None
-    count: TikTokCount | None = None
+    count: TikTokListCount | None = None
     handle: TikTokHandle | None = None
     user_id: NumericId | None = None
 
@@ -2211,7 +2310,7 @@ class TikTokFollowers(ScrapeRequest):
 
 
 class TikTokSearchKeyword(ScrapeRequest):
-    """Alpha. GET /api/tiktok/search-keyword"""
+    """Retired: the API answers 410 ``endpoint_deprecated``. GET /api/tiktok/search-keyword"""
 
     path: ClassVar[str] = "/api/tiktok/search-keyword"
     endpoint: Literal["tiktok_search_keyword"] = "tiktok_search_keyword"
@@ -2222,7 +2321,7 @@ class TikTokSearchKeyword(ScrapeRequest):
 
 
 class TikTokSearchTop(ScrapeRequest):
-    """Alpha. GET /api/tiktok/search-top"""
+    """Retired: the API answers 410 ``endpoint_deprecated``. GET /api/tiktok/search-top"""
 
     path: ClassVar[str] = "/api/tiktok/search-top"
     endpoint: Literal["tiktok_search_top"] = "tiktok_search_top"
@@ -2233,27 +2332,27 @@ class TikTokSearchTop(ScrapeRequest):
 
 
 class TikTokSearchHashtag(ScrapeRequest):
-    """Alpha. GET /api/tiktok/search-hashtag"""
+    """GET /api/tiktok/search-hashtag"""
 
     path: ClassVar[str] = "/api/tiktok/search-hashtag"
     endpoint: Literal["tiktok_search_hashtag"] = "tiktok_search_hashtag"
     cursor: NumericId | None = None
-    count: TikTokCount | None = None
+    count: TikTokListCount | None = None
     hashtag: Annotated[str, Field(min_length=1, max_length=100, pattern=r"^#?[^\s#/&?=]+$")]
 
 
 class TikTokSongVideos(ScrapeRequest):
-    """Alpha. GET /api/tiktok/song-videos"""
+    """GET /api/tiktok/song-videos"""
 
     path: ClassVar[str] = "/api/tiktok/song-videos"
     endpoint: Literal["tiktok_song_videos"] = "tiktok_song_videos"
     cursor: NumericId | None = None
-    count: TikTokCount | None = None
+    count: TikTokListCount | None = None
     clip_id: NumericId
 
 
 class TikTokTrendingFeed(ScrapeRequest):
-    """Alpha. GET /api/tiktok/trending-feed"""
+    """GET /api/tiktok/trending-feed"""
 
     path: ClassVar[str] = "/api/tiktok/trending-feed"
     endpoint: Literal["tiktok_trending_feed"] = "tiktok_trending_feed"
@@ -2261,12 +2360,12 @@ class TikTokTrendingFeed(ScrapeRequest):
 
 
 class TikTokCollectionVideos(ScrapeRequest):
-    """Alpha. GET /api/tiktok/collection-videos"""
+    """GET /api/tiktok/collection-videos"""
 
     path: ClassVar[str] = "/api/tiktok/collection-videos"
     endpoint: Literal["tiktok_collection_videos"] = "tiktok_collection_videos"
     cursor: NumericId | None = None
-    count: TikTokCount | None = None
+    count: TikTokListCount | None = None
     url: Annotated[str, Field(max_length=2048)] | None = None
     collection_id: NumericId | None = None
 
@@ -2277,7 +2376,7 @@ class TikTokCollectionVideos(ScrapeRequest):
 
 
 class InstagramProfile(ScrapeRequest):
-    """Alpha. GET /api/instagram/profile"""
+    """GET /api/instagram/profile"""
 
     path: ClassVar[str] = "/api/instagram/profile"
     endpoint: Literal["instagram_profile"] = "instagram_profile"
@@ -2286,7 +2385,7 @@ class InstagramProfile(ScrapeRequest):
 
 
 class InstagramPosts(ScrapeRequest):
-    """Alpha. GET /api/instagram/posts"""
+    """GET /api/instagram/posts"""
 
     path: ClassVar[str] = "/api/instagram/posts"
     endpoint: Literal["instagram_posts"] = "instagram_posts"
@@ -2297,7 +2396,7 @@ class InstagramPosts(ScrapeRequest):
 
 
 class InstagramPost(ScrapeRequest):
-    """Alpha. GET /api/instagram/post"""
+    """GET /api/instagram/post"""
 
     path: ClassVar[str] = "/api/instagram/post"
     endpoint: Literal["instagram_post"] = "instagram_post"
@@ -2306,7 +2405,7 @@ class InstagramPost(ScrapeRequest):
 
 
 class InstagramProfilePostCount(ScrapeRequest):
-    """Alpha. GET /api/instagram/profile-post-count"""
+    """GET /api/instagram/profile-post-count"""
 
     path: ClassVar[str] = "/api/instagram/profile-post-count"
     endpoint: Literal["instagram_profile_post_count"] = "instagram_profile_post_count"
@@ -2314,7 +2413,7 @@ class InstagramProfilePostCount(ScrapeRequest):
 
 
 class InstagramEmbed(ScrapeRequest):
-    """Alpha. GET /api/instagram/embed"""
+    """GET /api/instagram/embed"""
 
     path: ClassVar[str] = "/api/instagram/embed"
     endpoint: Literal["instagram_embed"] = "instagram_embed"
@@ -2322,7 +2421,7 @@ class InstagramEmbed(ScrapeRequest):
 
 
 class InstagramSearchPopular(ScrapeRequest):
-    """Alpha. GET /api/instagram/search-popular"""
+    """GET /api/instagram/search-popular"""
 
     path: ClassVar[str] = "/api/instagram/search-popular"
     endpoint: Literal["instagram_search_popular"] = "instagram_search_popular"
@@ -2331,16 +2430,25 @@ class InstagramSearchPopular(ScrapeRequest):
 
 
 class WalmartSearch(ScrapeRequest):
-    """Alpha. GET /api/walmart/search"""
+    """GET /api/walmart/search"""
 
     path: ClassVar[str] = "/api/walmart/search"
     endpoint: Literal["walmart_search"] = "walmart_search"
     query: RetailQuery
     page: Annotated[int, Field(ge=1, le=100)] | None = None
+    min_price: RetailPrice | None = None
+    max_price: RetailPrice | None = None
+    sort: Literal["best_match", "best_seller", "price_low", "price_high", "rating_high", "new"] | None = None
+    facet: str | None = None
+
+    @model_validator(mode="after")
+    def _check_prices(self) -> WalmartSearch:
+        _ordered(self, "min_price", "max_price")
+        return self
 
 
 class WalmartProduct(ScrapeRequest):
-    """Alpha. GET /api/walmart/product"""
+    """GET /api/walmart/product"""
 
     path: ClassVar[str] = "/api/walmart/product"
     endpoint: Literal["walmart_product"] = "walmart_product"
@@ -2348,7 +2456,7 @@ class WalmartProduct(ScrapeRequest):
 
 
 class HomeDepotSearch(ScrapeRequest):
-    """Alpha. GET /api/homedepot/search"""
+    """GET /api/homedepot/search"""
 
     path: ClassVar[str] = "/api/homedepot/search"
     endpoint: Literal["homedepot_search"] = "homedepot_search"
@@ -2357,7 +2465,7 @@ class HomeDepotSearch(ScrapeRequest):
 
 
 class HomeDepotProduct(ScrapeRequest):
-    """Alpha. GET /api/homedepot/product"""
+    """GET /api/homedepot/product"""
 
     path: ClassVar[str] = "/api/homedepot/product"
     endpoint: Literal["homedepot_product"] = "homedepot_product"
@@ -2365,17 +2473,26 @@ class HomeDepotProduct(ScrapeRequest):
 
 
 class TargetSearch(ScrapeRequest):
-    """Alpha. GET /api/target/search"""
+    """GET /api/target/search"""
 
     path: ClassVar[str] = "/api/target/search"
     endpoint: Literal["target_search"] = "target_search"
     query: RetailQuery
     page: Annotated[int, Field(ge=1, le=100)] | None = None
+    min_price: RetailPrice | None = None
+    max_price: RetailPrice | None = None
+    sort: Literal["best_match", "price_low", "price_high", "rating_high"] | None = None
+
+    @model_validator(mode="after")
+    def _check_prices(self) -> TargetSearch:
+        _ordered(self, "min_price", "max_price")
+        return self
+
     store_id: StoreId | None = None
 
 
 class TargetProduct(ScrapeRequest):
-    """Alpha. GET /api/target/product"""
+    """GET /api/target/product"""
 
     path: ClassVar[str] = "/api/target/product"
     endpoint: Literal["target_product"] = "target_product"
@@ -2384,16 +2501,24 @@ class TargetProduct(ScrapeRequest):
 
 
 class EtsySearch(ScrapeRequest):
-    """Alpha. GET /api/etsy/search"""
+    """GET /api/etsy/search"""
 
     path: ClassVar[str] = "/api/etsy/search"
     endpoint: Literal["etsy_search"] = "etsy_search"
     query: RetailQuery
     page: Annotated[int, Field(ge=1, le=100)] | None = None
+    min_price: RetailPrice | None = None
+    max_price: RetailPrice | None = None
+    sort: Literal["relevance", "newest", "price_low", "price_high"] | None = None
+
+    @model_validator(mode="after")
+    def _check_prices(self) -> EtsySearch:
+        _ordered(self, "min_price", "max_price")
+        return self
 
 
 class EtsyProduct(ScrapeRequest):
-    """Alpha. GET /api/etsy/product"""
+    """GET /api/etsy/product"""
 
     path: ClassVar[str] = "/api/etsy/product"
     endpoint: Literal["etsy_product"] = "etsy_product"
@@ -2401,17 +2526,26 @@ class EtsyProduct(ScrapeRequest):
 
 
 class BestBuySearch(ScrapeRequest):
-    """Alpha. GET /api/bestbuy/search"""
+    """GET /api/bestbuy/search"""
 
     path: ClassVar[str] = "/api/bestbuy/search"
     endpoint: Literal["bestbuy_search"] = "bestbuy_search"
     query: RetailQuery
     page: Annotated[int, Field(ge=1, le=100)] | None = None
+    min_price: RetailPrice | None = None
+    max_price: RetailPrice | None = None
+    sort: Literal["best_match", "price_low", "price_high", "new", "rating_high"] | None = None
+
+    @model_validator(mode="after")
+    def _check_prices(self) -> BestBuySearch:
+        _ordered(self, "min_price", "max_price")
+        return self
+
     store_id: StoreId | None = None
 
 
 class BestBuyProduct(ScrapeRequest):
-    """Alpha. GET /api/bestbuy/product"""
+    """GET /api/bestbuy/product"""
 
     path: ClassVar[str] = "/api/bestbuy/product"
     endpoint: Literal["bestbuy_product"] = "bestbuy_product"
@@ -2420,7 +2554,7 @@ class BestBuyProduct(ScrapeRequest):
 
 
 class WayfairSearch(ScrapeRequest):
-    """Alpha. GET /api/wayfair/search"""
+    """GET /api/wayfair/search"""
 
     path: ClassVar[str] = "/api/wayfair/search"
     endpoint: Literal["wayfair_search"] = "wayfair_search"
@@ -2429,7 +2563,7 @@ class WayfairSearch(ScrapeRequest):
 
 
 class WayfairProduct(ScrapeRequest):
-    """Alpha. GET /api/wayfair/product"""
+    """GET /api/wayfair/product"""
 
     path: ClassVar[str] = "/api/wayfair/product"
     endpoint: Literal["wayfair_product"] = "wayfair_product"
@@ -2437,24 +2571,41 @@ class WayfairProduct(ScrapeRequest):
 
 
 class AliExpressSearch(ScrapeRequest):
-    """Alpha. GET /api/aliexpress/search"""
+    """GET /api/aliexpress/search"""
 
     path: ClassVar[str] = "/api/aliexpress/search"
     endpoint: Literal["aliexpress_search"] = "aliexpress_search"
     query: RetailQuery
     page: Annotated[int, Field(ge=1, le=100)] | None = None
+    min_price: RetailPrice | None = None
+    max_price: RetailPrice | None = None
+    sort: Literal["best_match", "best_seller", "price_low", "price_high"] | None = None
+
+    @model_validator(mode="after")
+    def _check_prices(self) -> AliExpressSearch:
+        _ordered(self, "min_price", "max_price")
+        return self
 
 
 class AliExpressProduct(ScrapeRequest):
-    """Alpha. GET /api/aliexpress/product"""
+    """POST /api/aliexpress/product"""
 
     path: ClassVar[str] = "/api/aliexpress/product"
     endpoint: Literal["aliexpress_product"] = "aliexpress_product"
-    url: ProductUrl
+    method: ClassVar[str] = "POST"
+    url: ProductUrl | None = None
+    product_id: NumericId | None = None
+    include_offer: bool | None = None
+    include_feedback: bool | None = None
+
+    @model_validator(mode="after")
+    def _check_product(self) -> AliExpressProduct:
+        _exactly_one(self, "url", "product_id")
+        return self
 
 
 class KrogerSearch(ScrapeRequest):
-    """Alpha. GET /api/kroger/search"""
+    """GET /api/kroger/search"""
 
     path: ClassVar[str] = "/api/kroger/search"
     endpoint: Literal["kroger_search"] = "kroger_search"
@@ -2464,7 +2615,7 @@ class KrogerSearch(ScrapeRequest):
 
 
 class KrogerProduct(ScrapeRequest):
-    """Alpha. GET /api/kroger/product"""
+    """GET /api/kroger/product"""
 
     path: ClassVar[str] = "/api/kroger/product"
     endpoint: Literal["kroger_product"] = "kroger_product"
@@ -2473,7 +2624,7 @@ class KrogerProduct(ScrapeRequest):
 
 
 class SproutsSearch(ScrapeRequest):
-    """Alpha. GET /api/sprouts/search"""
+    """GET /api/sprouts/search"""
 
     path: ClassVar[str] = "/api/sprouts/search"
     endpoint: Literal["sprouts_search"] = "sprouts_search"
@@ -2483,7 +2634,7 @@ class SproutsSearch(ScrapeRequest):
 
 
 class SproutsProduct(ScrapeRequest):
-    """Alpha. GET /api/sprouts/product"""
+    """GET /api/sprouts/product"""
 
     path: ClassVar[str] = "/api/sprouts/product"
     endpoint: Literal["sprouts_product"] = "sprouts_product"
@@ -2492,7 +2643,7 @@ class SproutsProduct(ScrapeRequest):
 
 
 class WholeFoodsSearch(ScrapeRequest):
-    """Alpha. GET /api/wholefoods/search"""
+    """GET /api/wholefoods/search"""
 
     path: ClassVar[str] = "/api/wholefoods/search"
     endpoint: Literal["wholefoods_search"] = "wholefoods_search"
@@ -2502,7 +2653,7 @@ class WholeFoodsSearch(ScrapeRequest):
 
 
 class WholeFoodsProduct(ScrapeRequest):
-    """Alpha. GET /api/wholefoods/product"""
+    """GET /api/wholefoods/product"""
 
     path: ClassVar[str] = "/api/wholefoods/product"
     endpoint: Literal["wholefoods_product"] = "wholefoods_product"
@@ -2511,7 +2662,7 @@ class WholeFoodsProduct(ScrapeRequest):
 
 
 class IkeaSearch(ScrapeRequest):
-    """Alpha. GET /api/ikea/search"""
+    """GET /api/ikea/search"""
 
     path: ClassVar[str] = "/api/ikea/search"
     endpoint: Literal["ikea_search"] = "ikea_search"
@@ -2521,155 +2672,13 @@ class IkeaSearch(ScrapeRequest):
 
 
 class IkeaProduct(ScrapeRequest):
-    """Alpha. GET /api/ikea/product"""
+    """GET /api/ikea/product"""
 
     path: ClassVar[str] = "/api/ikea/product"
     endpoint: Literal["ikea_product"] = "ikea_product"
     url: ProductUrl
     store_id: StoreId | None = None
 
-
-_REQUEST_CLASSES: tuple[type[ScrapeRequest], ...] = (
-    GoogleSearch,
-    GoogleAiOverview,
-    GoogleAiMode,
-    GoogleGemini,
-    GoogleAds,
-    GoogleShopping,
-    GoogleShoppingProduct,
-    GoogleShoppingMerchantUrls,
-    GoogleLocal,
-    GoogleImages,
-    GoogleJobs,
-    GoogleMaps,
-    GoogleMapsLiveFootTraffic,
-    GoogleMapsPosts,
-    GoogleMapsPhoto,
-    GoogleReviews,
-    GoogleContributorReviews,
-    BingSearch,
-    BingMaps,
-    BingImages,
-    BingShopping,
-    BingProduct,
-    DuckDuckGoSearch,
-    DuckDuckGoMaps,
-    YelpSearch,
-    YelpReviews,
-    YelpPlace,
-    TripadvisorSearch,
-    TripadvisorPlace,
-    TripadvisorReviews,
-    AppleMapsPlaces,
-    AppleMapsReviews,
-    GooglePlayApps,
-    GooglePlayGames,
-    GooglePlayBooks,
-    GooglePlayMovies,
-    GooglePlayProduct,
-    GooglePlayReviews,
-    AppleAppStoreSearch,
-    AppleAppStoreProduct,
-    AppleAppStoreReviews,
-    WebFetch,
-    WebScreenshot,
-    BraveSearch,
-    BraveAiMode,
-    BaiduSearch,
-    YandexSearch,
-    YandexImages,
-    NaverSearch,
-    NaverAiOverview,
-    CopilotChatCompletions,
-    YahooSearch,
-    YahooImages,
-    AirbnbSearch,
-    EventbriteSearch,
-    IndeedSearch,
-    GlassdoorSearch,
-    AshbySearch,
-    ZipRecruiterSearch,
-    LevelsSearch,
-    ZillowSearch,
-    ZillowProperty,
-    ZillowLocations,
-    RedfinSearch,
-    RedfinProperty,
-    RealtorSearch,
-    RealtorProperty,
-    ApartmentsSearch,
-    ApartmentsProperty,
-    HomesSearch,
-    HomesProperty,
-    FacebookSearchPages,
-    FacebookSearchProfiles,
-    FacebookHashtagPosts,
-    FacebookPost,
-    FacebookPagePosts,
-    FacebookMarketplaceBrowse,
-    FacebookReel,
-    YouTubeSearch,
-    YouTubeChannel,
-    AmazonSearch,
-    AmazonProduct,
-    AmazonAutocomplete,
-    AmazonFeaturedReviews,
-    AmazonMediaReviews,
-    XProfile,
-    XPost,
-    XUserPosts,
-    XCommunity,
-    XCommunityPosts,
-    EbaySearch,
-    EbayProduct,
-    EbaySeller,
-    TikTokProfile,
-    TikTokVideo,
-    TikTokTranscript,
-    TikTokSearchSuggestions,
-    TikTokUserLive,
-    TikTokLive,
-    TikTokSong,
-    TikTokProfileVideos,
-    TikTokComments,
-    TikTokCommentReplies,
-    TikTokFollowing,
-    TikTokFollowers,
-    TikTokSearchKeyword,
-    TikTokSearchTop,
-    TikTokSearchHashtag,
-    TikTokSongVideos,
-    TikTokTrendingFeed,
-    TikTokCollectionVideos,
-    InstagramProfile,
-    InstagramPosts,
-    InstagramPost,
-    InstagramProfilePostCount,
-    InstagramEmbed,
-    InstagramSearchPopular,
-    WalmartSearch,
-    WalmartProduct,
-    HomeDepotSearch,
-    HomeDepotProduct,
-    TargetSearch,
-    TargetProduct,
-    EtsySearch,
-    EtsyProduct,
-    BestBuySearch,
-    BestBuyProduct,
-    WayfairSearch,
-    WayfairProduct,
-    AliExpressSearch,
-    AliExpressProduct,
-    KrogerSearch,
-    KrogerProduct,
-    SproutsSearch,
-    SproutsProduct,
-    WholeFoodsSearch,
-    WholeFoodsProduct,
-    IkeaSearch,
-    IkeaProduct,
-)
 
 AnyRequest = Annotated[
     GoogleSearch
@@ -2810,13 +2819,14 @@ AnyRequest = Annotated[
     | WholeFoodsSearch
     | WholeFoodsProduct
     | IkeaSearch
-    | IkeaProduct,
+    | IkeaProduct
+    | GeneratedRequest,
     Field(discriminator="endpoint"),
 ]
 
 REQUEST_ADAPTER: TypeAdapter[ScrapeRequest] = TypeAdapter(AnyRequest)
 REQUEST_TYPES: dict[str, type[ScrapeRequest]] = {
-    cls.model_fields["endpoint"].default: cls for cls in _REQUEST_CLASSES
+    cls.model_fields["endpoint"].default: cls for cls in get_args(get_args(AnyRequest)[0])
 }
 
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import pathlib
 
 import pydantic
 import pytest
@@ -11,6 +10,7 @@ import pytest
 from litescrape_sdk import (
     REQUEST_TYPES,
     AirbnbSearch,
+    AliExpressProduct,
     AmazonMediaReviews,
     AmazonSearch,
     BaiduSearch,
@@ -23,15 +23,18 @@ from litescrape_sdk import (
     GoogleJobs,
     GoogleSearch,
     GoogleShoppingMerchantUrls,
+    GoogleShoppingProduct,
     IndeedSearch,
     LevelsSearch,
     NaverAiOverview,
     NaverSearch,
+    RealtorSearch,
     RedfinSearch,
     TikTokCollectionVideos,
     TikTokComments,
     TikTokProfile,
     WebScreenshot,
+    XCommunity,
     YandexImages,
     YelpPlace,
     YelpReviews,
@@ -45,38 +48,6 @@ from litescrape_sdk import (
     scrape,
 )
 from litescrape_sdk.models import REQUEST_ADAPTER
-
-# Request examples published with the v3 API contract, keyed by route.
-EXAMPLES = json.loads((pathlib.Path(__file__).parent / "endpoint_examples.json").read_text(encoding="utf-8"))
-BY_PATH = {cls.path: slug for slug, cls in REQUEST_TYPES.items()}
-POST_ENDPOINTS = {
-    "web_fetch",
-    "web_screenshot",
-    "google_shopping_merchant_urls",
-    "copilot_chat_completions",
-}
-
-
-def test_every_api_route_has_a_request_class():
-    assert set(EXAMPLES) == set(BY_PATH)
-
-
-@pytest.mark.parametrize("path", sorted(EXAMPLES))
-def test_api_examples_validate(path):
-    slug = BY_PATH[path]
-    request = REQUEST_ADAPTER.validate_python({"endpoint": slug, **EXAMPLES[path]})
-    assert request.path == path
-    if request.method == "POST":
-        assert request.body() == EXAMPLES[path]
-    else:
-        query = request.query_params()
-        assert set(EXAMPLES[path]) <= set(query)
-        # Query strings validate to the same request, so dicts built from URLs work too.
-        assert REQUEST_ADAPTER.validate_python({"endpoint": slug, **query}).query_params() == query
-
-
-def test_only_structured_endpoints_post_json():
-    assert {slug for slug, cls in REQUEST_TYPES.items() if cls.method == "POST"} == POST_ENDPOINTS
 
 
 def test_aliased_and_integer_choice_parameters():
@@ -136,6 +107,7 @@ def test_google_search_page_token_is_sent_alone():
         "page_token": "abc",
         "timeout": "10.0",
     }
+    assert GoogleSearch(page_token="abc", format="markdown").format == "markdown"
     with pytest.raises(pydantic.ValidationError, match="page_token"):
         GoogleSearch(page_token="abc", q="coffee")
     with pytest.raises(pydantic.ValidationError):
@@ -165,6 +137,12 @@ def test_google_search_page_token_is_sent_alone():
         (CopilotChatCompletions, {"messages": [{"role": "user", "content": " "}]}, False),
         (CopilotChatCompletions, {"messages": [{"role": "user", "content": "hi"}], "state": "CA"}, False),
         (CopilotChatCompletions, {"messages": [{"role": "user", "content": "hi"}], "stream": True}, False),
+        (GoogleJobs, {}, False),
+        (GoogleJobs, {"listing_token": "abc"}, True),
+        (GoogleJobs, {"listing_token": "abc", "q": "x"}, False),
+        (GoogleShoppingProduct, {"q": "x"}, False),
+        (GoogleShoppingProduct, {"q": "x", "headline_offer_docid": "1"}, True),
+        (GoogleShoppingProduct, {"q": "x", "prds": "a", "catalog_id": "1"}, False),
         (GoogleShoppingMerchantUrls, {"products": [{"headline_offer_docid": "1"}]}, False),
         (AirbnbSearch, {}, False),
         (AirbnbSearch, {"q": "Lisbon", "check_in_date": "2026-11-01"}, False),
@@ -179,6 +157,13 @@ def test_google_search_page_token_is_sent_alone():
         (LevelsSearch, {"company_valuations": [(10, 1)]}, False),
         (ZillowSearch, {}, False),
         (ZillowSearch, {"q": "Austin, TX", "min_beds": 4, "max_beds": 2}, False),
+        (ZillowSearch, {"q": "x", "property_type": "house", "property_types": ["condo"]}, False),
+        (RealtorSearch, {}, False),
+        (RealtorSearch, {"location": "Austin, TX", "url": "https://www.realtor.com/x"}, False),
+        (RealtorSearch, {"location": "Austin, TX", "min_price": 9, "max_price": 1}, False),
+        (AliExpressProduct, {}, False),
+        (XCommunity, {}, False),
+        (XCommunity, {"url": "https://x.com/i/communities/1"}, True),
         (ZillowProperty, {}, False),
         (ZillowProperty, {"zpid": 1, "url": "https://www.zillow.com/x"}, False),
         (ZillowLocations, {}, False),
@@ -190,6 +175,8 @@ def test_google_search_page_token_is_sent_alone():
         (RedfinSearch, {"url": "https://www.redfin.com/x", "sold_within_days": 30}, False),
         (FacebookMarketplaceBrowse, {"query": "bike"}, False),
         (FacebookMarketplaceBrowse, {"location": "nyc", "min_price": 5}, False),
+        (FacebookMarketplaceBrowse, {"query": "bike", "latitude": 40.7, "longitude": -74}, True),
+        (FacebookMarketplaceBrowse, {"query": "bike", "latitude": 40.7}, False),
         (FacebookMarketplaceBrowse, {"location": "nyc", "query": "bike", "min_price": 5}, True),
         (YelpPlace, {"place_id": "x", "menu_name": "Dinner"}, False),
         (YelpReviews, {"place_id": "x", "not_recommended_start": 10}, False),

@@ -53,14 +53,14 @@ def test_existing_transport_timeout_does_not_set_server_deadline(mock_api, runne
     assert all(call.extensions["timeout"]["read"] == 7 for call in mock_api.calls)
 
 
-@pytest.mark.parametrize("value", [0, -1, 90.01, float("nan"), float("inf"), True, "15"])
+@pytest.mark.parametrize("value", [0, -1, 180.01, float("nan"), float("inf"), True, "15"])
 def test_invalid_default_deadline_sends_nothing(mock_api, runner, value):
     with pytest.raises(ValueError, match="request_timeout"):
         runner([GoogleSearch(q="x")], request_timeout=value)
     assert mock_api.calls == []
 
 
-@pytest.mark.parametrize("value", [0, -1, 91, float("nan"), float("inf"), False])
+@pytest.mark.parametrize("value", [0, -1, 181, float("nan"), float("inf"), False])
 def test_invalid_item_deadline_rejects_entire_batch(mock_api, runner, value):
     with pytest.raises(ValidationError, match="timeout"):
         runner([GoogleSearch(q="valid"), {"endpoint": "google_search", "q": "invalid", "timeout": value}])
