@@ -2588,11 +2588,10 @@ class AliExpressSearch(ScrapeRequest):
 
 
 class AliExpressProduct(ScrapeRequest):
-    """POST /api/aliexpress/product"""
+    """GET /api/aliexpress/product"""
 
     path: ClassVar[str] = "/api/aliexpress/product"
     endpoint: Literal["aliexpress_product"] = "aliexpress_product"
-    method: ClassVar[str] = "POST"
     url: ProductUrl | None = None
     product_id: NumericId | None = None
     include_offer: bool | None = None
